@@ -15,8 +15,12 @@
 # with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Unit tests for craft-application grammar process."""
 
+import typing
+
 import pydantic
 import pytest
+from craft_application.errors import CraftValidationError
+from craft_application.grammar import post_process_grammar_value, prepare_grammar
 from craft_application.models.grammar import (
     GrammarAwareProject,
     _GrammarAwarePart,
@@ -262,3 +266,63 @@ def test_grammar_aware_project_error(project):
     """Test the grammar-aware project should be able to report error."""
     with pytest.raises(pydantic.ValidationError):
         GrammarAwareProject.validate_grammar(project)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param("entry", ["entry"], id="string"),
+        pytest.param(["entry"], ["entry"], id="list-of-strings"),
+        pytest.param(
+            [{"on amd64": ["entry"]}],
+            [{"on amd64": ["entry"]}],
+            id="grammar-clauses",
+        ),
+        pytest.param(
+            [{"on amd64": ["a"]}, "b"],
+            [{"on amd64": ["a"]}, "b"],
+            id="mixed-clauses-and-strings",
+        ),
+        pytest.param([], [], id="empty-list"),
+    ],
+)
+def test_prepare_grammar(value, expected):
+    """Values that can contain grammar are returned in grammar form."""
+    assert prepare_grammar(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(42, id="int"),
+        pytest.param({"a": "b"}, id="plain-dict"),
+        pytest.param(None, id="none"),
+        pytest.param([{"on amd64": ["a"]}, 42], id="invalid-item"),
+        pytest.param([{1: "a"}], id="non-string-clause-key"),
+    ],
+)
+def test_prepare_grammar_without_grammar(value):
+    """Values that cannot contain grammar return None."""
+    assert prepare_grammar(value) is None
+
+
+@pytest.mark.parametrize(
+    ("value_type", "processed", "expected"),
+    [
+        pytest.param(list[str], ["a"], ["a"], id="list"),
+        pytest.param(list, ["a"], ["a"], id="bare-list"),
+        pytest.param(typing.Any, ["a"], ["a"], id="any"),
+        pytest.param(str, ["a"], "a", id="scalar"),
+        pytest.param(str, [], None, id="scalar-empty"),
+        pytest.param(dict[str, str], [{"a": "b"}], {"a": "b"}, id="dict"),
+        pytest.param(dict[str, str], [], None, id="dict-empty"),
+    ],
+)
+def test_post_process_grammar_value(value_type, processed, expected):
+    """Primitives are assembled according to the declared value type."""
+    assert post_process_grammar_value(processed, value_type, {}) == expected
+
+
+def test_post_process_grammar_value_dict_duplicates():
+    with pytest.raises(CraftValidationError, match="Duplicate keys"):
+        post_process_grammar_value([{"a": "b"}, {"a": "c"}], dict[str, str], {})

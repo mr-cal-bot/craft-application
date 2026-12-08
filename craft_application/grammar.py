@@ -16,7 +16,7 @@
 """Grammar processor."""
 
 import itertools
-from typing import Any, cast
+from typing import Any, get_origin
 
 import craft_cli
 from craft_grammar import GrammarProcessor, Variant
@@ -50,13 +50,34 @@ _DICT_ONLY_VALUES = [
 ]
 
 
+def prepare_grammar(value: Any) -> list[Any] | None:  # noqa: ANN401
+    """Coerce a raw value into grammar form, or None if it cannot contain grammar.
+
+    Grammar is expressed as a list of strings and clauses; a bare string is a
+    single primitive. Any other shape cannot contain grammar and is left for
+    project validation to handle.
+    """
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        # All items must be a string or a grammar clause (dict), and clause
+        # keys must be strings.
+        if any(not isinstance(item, dict | str) for item in value):
+            return None
+        if any(
+            isinstance(item, dict) and any(not isinstance(k, str) for k in item)
+            for item in value
+        ):
+            return None
+        return value
+    return None
+
+
 def process_part(
     *, part_yaml_data: dict[str, Any], processor: GrammarProcessor
 ) -> dict[str, Any]:
     """Process grammar for a given part."""
     for key, part_data in part_yaml_data.items():
-        unprocessed_grammar = part_data
-
         # ignore non-grammar keywords
         if key not in get_grammar_aware_part_keywords():
             craft_cli.emit.debug(
@@ -64,26 +85,9 @@ def process_part(
             )
             continue
 
-        craft_cli.emit.debug(f"Processing grammar for {key}: {unprocessed_grammar}")
-        # grammar aware models can be strings or list of dicts and strings
-        if isinstance(unprocessed_grammar, list):
-            # all items in the list must be a dict or a string
-            if any(not isinstance(d, dict | str) for d in unprocessed_grammar):
-                continue
-
-            # all keys in the dictionary must be a string
-            for item in unprocessed_grammar:
-                if isinstance(item, dict) and any(
-                    not isinstance(key, str) for key in item
-                ):
-                    continue
-
-            unprocessed_grammar = cast(list[dict[str, Any] | str], unprocessed_grammar)
-        # grammar aware models can be a string
-        elif isinstance(unprocessed_grammar, str):
-            unprocessed_grammar = [unprocessed_grammar]
-        # skip all other data types
-        else:
+        craft_cli.emit.debug(f"Processing grammar for {key}: {part_data}")
+        unprocessed_grammar = prepare_grammar(part_data)
+        if unprocessed_grammar is None:
             continue
 
         try:
@@ -122,6 +126,36 @@ def post_process_grammar(
     elif key not in _NON_SCALAR_VALUES or key in _DICT_ONLY_VALUES:
         return processed_grammar[0] if processed_grammar else None
     return processed_grammar
+
+
+def post_process_grammar_value(
+    processed_grammar: list[Any],
+    value_type: Any,  # noqa: ANN401
+    yaml_data: dict[str, Any],
+) -> Any:  # noqa: ANN401
+    """Post-process primitives according to a declared value type.
+
+    This is the type-driven counterpart to :func:`post_process_grammar`, for
+    keys whose shape is declared by the application (e.g. top-level project
+    keys) instead of by the parts keyword lists.
+
+    Scalar value types collapse the primitives to a single object (or None if
+    nothing was selected), dict value types merge the primitives into a single
+    dict, and list value types keep the primitives as a list.
+
+    :param processed_grammar: The primitives returned by the grammar processor.
+    :param value_type: The declared type of the key's value, e.g.
+        ``list[str]``, ``str`` or ``dict[str, str]``.
+    :param yaml_data: The yaml data the value belongs to, used in error
+        messages.
+
+    :returns: the post-processed primitives
+    """
+    if get_origin(value_type) is dict or value_type is dict:
+        return merge_processed_dict(processed_grammar, yaml_data)
+    if get_origin(value_type) is list or value_type is list or value_type is Any:
+        return processed_grammar
+    return processed_grammar[0] if processed_grammar else None
 
 
 def merge_processed_dict(
